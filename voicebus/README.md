@@ -47,10 +47,12 @@ points.
 make test
 make test-tables
 make -C voicebus test
+make -C voicebus test-dual
 ```
 
-The last test checks byte-identical text/phoneme PCM against direct engine
+The VoiceBus tests check byte-identical text/phoneme PCM against direct engine
 renders, cached PCM block boundaries, priority/FIFO, copied inputs, full
-queue and duplicate IDs, cancel and sink failures.
+queue and duplicate IDs, cancel and sink failures. The dual build also
+exercises the engine’s actual second-thread handoff and sound-thread controls.
 
 See the [ESP32-S3 VoiceBus example](../firmware/esp32-s3-voicebus/README.md).

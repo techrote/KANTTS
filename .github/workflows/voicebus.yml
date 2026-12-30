@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: make test && make test-tables && make -C voicebus test
+      - run: make test && make test-tables && make -C voicebus test test-dual
   esp32s3:
     runs-on: ubuntu-latest
     container: espressif/idf:v5.5.2

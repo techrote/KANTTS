@@ -220,13 +220,13 @@ void app_main(void) {
     v.commands = xQueueCreate(VB_DEPTH, sizeof(command));
     if (!v.commands) { puts("voicebus: command queue allocation failed"); return; }
     v.tx = setup_audio();
-    if (xTaskCreatePinnedToCore(service_task, "vb_service", 8192, &v, 5, NULL, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(service_task, "vb_service", 12288, &v, 5, NULL, 0) != pdPASS) {
         puts("voicebus: service startup failed");
         if (v.tx) { i2s_channel_disable(v.tx); i2s_del_channel(v.tx); }
         vQueueDelete(v.commands);
         return;
     }
-    char line[VB_TEXT_MAX + 40];
+    static char line[4 * VB_IDS_MAX + 40];
     size_t len = 0;
     bool overflow = false;
     for (;;) {

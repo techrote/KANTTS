@@ -20,7 +20,7 @@ static void worker(void *ignored) {
 bool vb_start_sound_core(void) {
     go = xSemaphoreCreateBinary();
     done = xSemaphoreCreateBinary();
-    if (go && done && xTaskCreatePinnedToCore(worker, "vb_sound", 6144, NULL,
+    if (go && done && xTaskCreatePinnedToCore(worker, "vb_sound", 8192, NULL,
                                                5, NULL, 1) == pdPASS)
         return true;
     if (go) vSemaphoreDelete(go);

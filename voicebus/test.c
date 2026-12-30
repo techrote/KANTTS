@@ -7,6 +7,49 @@
 #include "g2p.h"
 #include "voicebus.h"
 
+#ifdef KT_DUAL
+#include <pthread.h>
+
+static pthread_t sound;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static void (*pending_fn)(void *);
+static void *pending_arg;
+static int stop;
+static unsigned sound_hops;
+
+static void *worker(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        while (!stop && !pending_fn) pthread_cond_wait(&changed, &lock);
+        if (stop) break;
+        void (*fn)(void *) = pending_fn;
+        void *arg = pending_arg;
+        pthread_mutex_unlock(&lock);
+        fn(arg);
+        pthread_mutex_lock(&lock);
+        pending_fn = NULL;
+        pthread_cond_broadcast(&changed);
+    }
+    pthread_mutex_unlock(&lock);
+    return NULL;
+}
+void kt_fork(void (*fn)(void *), void *arg) {
+    pthread_mutex_lock(&lock);
+    assert(!pending_fn);
+    pending_fn = fn;
+    pending_arg = arg;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&lock);
+}
+void kt_join(void) {
+    pthread_mutex_lock(&lock);
+    while (pending_fn) pthread_cond_wait(&changed, &lock);
+    pthread_mutex_unlock(&lock);
+}
+#endif
+
 typedef struct { uint32_t hash, count, calls; size_t largest; int fail; } capture;
 static capture observed;
 static voicebus bus;
@@ -27,6 +70,9 @@ static void append(const int16_t *pcm, int n, void *ptr) {
 static int write_samples(const int16_t *pcm, size_t n, void *ptr) {
     assert(n <= VB_HOP && n > 0);
     if (((capture *)ptr)->fail) return -1;
+#ifdef KT_DUAL
+    if (pthread_equal(pthread_self(), sound)) ++sound_hops;
+#endif
     append(pcm, (int)n, ptr);
     return 0;
 }
@@ -49,6 +95,9 @@ static vb_request text(uint32_t id, unsigned pri, const char *s) {
 }
 
 int main(void) {
+#ifdef KT_DUAL
+    assert(pthread_create(&sound, NULL, worker, NULL) == 0);
+#endif
     vb_receipt receipt;
     assert(vb_init(&bus, write_samples, control, &observed) == VB_OK);
     assert(vb_step(&bus, NULL) == VB_IDLE);
@@ -116,5 +165,14 @@ int main(void) {
     observed.fail = 1;
     assert(vb_step(&bus, &receipt) == VB_SINK_ERROR && observed.count == 0);
 
+#ifdef KT_DUAL
+    assert(sound_hops > 0);
+    pthread_mutex_lock(&lock);
+    stop = 1;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&lock);
+    assert(pthread_join(sound, NULL) == 0);
+    puts("VoiceBus: dual-core-style sound-worker handoff passed");
+#endif
     puts("VoiceBus: deterministic text/phonemes, cache, FIFO priority, overflow, cancel and sink failure passed");
 }
