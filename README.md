@@ -223,3 +223,15 @@ A real ESP32-C3, an LM386 amplifier and a small speaker. The chip needs about 6 
 Code, weights and docs: [Apache-2.0](LICENSE). Ship [`CMUDICT-LICENSE`](CMUDICT-LICENSE) and [`NOTICE`](NOTICE) with your product. Samples: [CC0](samples/LICENSE). The name Kanti and the logo are not part of the licence, so please give a fork its own name.
 
 Questions: [desk@kantiai.com](mailto:desk@kantiai.com)
+
+## KANTTS fork: expressive speech
+
+The [offline Voice Instrument](instrument/README.md) adds editable phonemes,
+seeded audition and actual synth controls for pace, pitch contours, breath and
+spectral colour. Build one offline HTML file from this same C engine and print
+WAV for the existing ZAAGDAW sample slot. The upstream default path still
+passes all 50 sample-exact tests.
+
+The [VoiceBus](voicebus/README.md) gives the same engine a bounded, serialized
+request service, optional by-value expression and cached PCM cues, with an
+[ESP32-S3 playback example](firmware/esp32-s3-voicebus/README.md).

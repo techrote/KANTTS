@@ -1,0 +1,27 @@
+name: VoiceBus
+on:
+  push:
+    paths: ['voicebus/**', 'engine/**', 'firmware/esp32-s3-voicebus/**', '.github/workflows/voicebus.yml']
+  pull_request:
+    paths: ['voicebus/**', 'engine/**', 'firmware/esp32-s3-voicebus/**', '.github/workflows/voicebus.yml']
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test && make test-expression && make test-tables && make -C voicebus test test-dual
+  esp32s3:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile ESP32-S3 firmware (dual and single-core)
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          cd firmware/esp32-s3-voicebus
+          idf.py -DIDF_TARGET=esp32s3 -DSDKCONFIG="$PWD/build-dual/sdkconfig" -B build-dual build
+          printf 'CONFIG_VB_DUAL=n\nCONFIG_VB_ENABLE_I2S=y\n' > sdkconfig.ci
+          idf.py -DIDF_TARGET=esp32s3 -DSDKCONFIG="$PWD/build-single/sdkconfig" -DSDKCONFIG_DEFAULTS='sdkconfig.defaults;sdkconfig.ci' -B build-single build

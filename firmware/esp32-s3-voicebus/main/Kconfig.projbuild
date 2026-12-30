@@ -1,0 +1,30 @@
+menu "KANTTS VoiceBus"
+
+config VB_DUAL
+    bool "Use a second core for sound synthesis"
+    depends on !FREERTOS_UNICORE
+    default y
+
+config VB_ENABLE_I2S
+    bool "Enable I2S output (configure wiring first)"
+    default n
+
+config VB_BCLK
+    int "I2S bit-clock GPIO"
+    depends on VB_ENABLE_I2S
+    range -1 48
+    default -1
+
+config VB_WS
+    int "I2S word-select GPIO"
+    depends on VB_ENABLE_I2S
+    range -1 48
+    default -1
+
+config VB_DOUT
+    int "I2S data-output GPIO"
+    depends on VB_ENABLE_I2S
+    range -1 48
+    default -1
+
+endmenu

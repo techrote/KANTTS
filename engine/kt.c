@@ -1,3 +1,4 @@
+/* Modified in the KANTTS fork: optional prosody and excitation controls. */
 /* Kanti Tiny voice engine 2 (see kt.h).
  *
  *   text -> g2p.c -> phoneme ids -> encoder passes -> durations
@@ -188,15 +189,40 @@ COLD static int push(const kt_stack *S, kt_run *R, float *x, int J, int D, int t
 /* ---- the sound half */
 static int16_t r_sh[2048], r_sn[2048]; static float g_ola[WIN], g_aH[2][NB], g_aN[2][NB], g_ph[2][NB], g_Y[4][NB], g_S[4][NB];
 #define SRC 4096.0f             /* fixed point of the two source rings */
-typedef struct { uint32_t ph, rs; int src, T, n, done, K; float rK; kt_sink out; void *user; } kt_syn;
+typedef struct { uint32_t ph, rs; int src, T, n, done, K; float rK; kt_expression expression; int expressive, bend; kt_sink out; void *user; } kt_syn;
 static kt_syn Q; static float hz[256]; static uint8_t vu[256];                       /* pitch and voicing of the frames (ring) */
 typedef struct { int j, n, last; float C[(KW + 1) * KT_NC]; } kt_job;
+
+/* Clamp inside the engine so native and WASM callers share the same limits.
+ * These comparisons reject NaN and infinity without depending on libm. */
+static float expr_limit(float x, float lo, float hi, float fallback) {
+    return x >= lo && x <= hi ? x : fallback;
+}
+static kt_expression expr_checked(const kt_expression *x) {
+    kt_expression e = {1.0f, {0}, 0, 0};
+    if (x) {
+        e.rate = expr_limit(x->rate, 0.5f, 2.0f, 1.0f);
+        for (int i = 0; i < 4; i++) e.pitch[i] = expr_limit(x->pitch[i], -12.0f, 12.0f, 0);
+        e.breath = expr_limit(x->breath, -1.0f, 1.0f, 0);
+        e.colour = expr_limit(x->colour, -1.0f, 1.0f, 0);
+    }
+    return e;
+}
+static float expr_pitch(int frame) {
+    const float pos = 3.0f * (float)frame / (float)(Q.T - 1);
+    const int a = pos < 2.0f ? (int)pos : 2;
+    const float w = pos - (float)a;
+    const float shift = Q.expression.pitch[a] + (Q.expression.pitch[a+1] - Q.expression.pitch[a]) * w;
+    return f_exp(shift * (0.693147182f / 12.0f));
+}
 
 /* one hop of source from frame centre i0 to i1: a pulse train with all harmonics up to 11 kHz at equal strength, sum of sin(kx) in closed form, and white noise */
 static void source(int i0, int i1, int s0, int s1) {
     const float f0 = hz[i0 & 255], f1 = hz[i1 & 255]; const int u0 = vu[i0 & 255], u1 = vu[i1 & 255];
+    const float f0x = Q.bend ? f0 * expr_pitch(i0) : f0;
+    const float f1x = Q.bend ? f1 * expr_pitch(i1) : f1;
     for (int s = s0; s < s1; s++) {
-        const float w = (float)((s + HOP / 2) % HOP) * (1.0f / HOP); float f = f0 + (f1 - f0) * w, a = 0.0f; if (f < 40.0f) f = 40.0f;
+        const float w = (float)((s + HOP / 2) % HOP) * (1.0f / HOP); float f = f0x + (f1x - f0x) * w, a = 0.0f; if (f < 40.0f) f = 40.0f;
         Q.ph += (uint32_t)f_round(f * 2796.20264f) << 6;                                           /* 2^32 / 24000 / 64 */
         if (u0 | u1) {
             int K = Q.K; while (K < 120 && f * (float)(K + 1) <= 11000.0f) K++; while (K > 1 && f * (float)K > 11000.0f) K--;
@@ -235,11 +261,18 @@ static void frames2(int j, const float *C, int two) {                           
     float *rp = g_Y[0]; lin(&g_wk2, &kt_BP, x + KT_RH + KT_RN, nr, KT_NC, rp, KT_NPH);
     for (int r = 0; r < nr; r++) for (int b = 0; b < NB; b++) { g_ph[r][b] = g_ph[r][b] * ((float)mt[2 * NB + b] * kt_pas) + (float)mt[3 * NB + b] * kt_pbs + (b < KT_NPH ? rp[r * KT_NPH + b] : 0.0f); }
 #endif
+    const float harmonic = Q.expressive ? f_exp(-Q.expression.breath * 0.8f) : 1.0f;
+    const float noise = Q.expressive ? f_exp(Q.expression.breath * 0.8f) : 1.0f;
     for (int r = 0; r < nr; r++) {
         int v = 0; PF(8, v = fill(r_sh, j + r, 2.0f / (SRC * 256.0f), g_fr); fill(r_sn, j + r, 1.0f / (32768.0f * 256.0f), g_fi); fftn(g_fr, g_fi); split2(g_S[0], g_S[1], g_S[2], g_S[3])); float *yr = g_Y[2 * r], *yi = g_Y[2 * r + 1];
         PF(9, for (int b = 0; b < NB; b++) {
-            const float mn = f_exp(g_aN[r][b]); float re = mn * g_S[2][b], im = mn * g_S[3][b];
-            if (v) { float s, c; const float m = f_exp(g_aH[r][b]); f_sincos(g_ph[r][b], &s, &c); s *= m; c *= m; re += c * g_S[0][b] - s * g_S[1][b]; im += c * g_S[1][b] + s * g_S[0][b]; }
+            const float mn = f_exp(g_aN[r][b]) * noise; float re = mn * g_S[2][b], im = mn * g_S[3][b];
+            if (v) { float s, c; const float m = f_exp(g_aH[r][b]) * harmonic; f_sincos(g_ph[r][b], &s, &c); s *= m; c *= m; re += c * g_S[0][b] - s * g_S[1][b]; im += c * g_S[1][b] + s * g_S[0][b]; }
+            if (Q.expression.colour != 0.0f) {
+                const float slope = (2.0f * (float)b / (float)(NB - 1) - 0.5f) * Q.expression.colour;
+                const float tilt = f_exp(slope);
+                re *= tilt; im *= tilt;
+            }
             yr[b] = re; yi[b] = im;
         });
     }
@@ -299,16 +332,27 @@ void kt_init(void) { static int ready; if (!ready) {
     unpack_all();
 #endif
     tables(); ready = 1; } }
-COLD int kt_ids(const uint8_t *ids, int L, uint32_t seed, kt_sink out, void *user) {
+COLD int kt_ids_ex(const uint8_t *ids, int L, uint32_t seed, const kt_expression *expression, kt_sink out, void *user) {
     static uint8_t dur[KT_MAX_TOK]; static float xa[KW * (KT_DP + 4)], za[KW * MX(KT_DA, KT_DP + 4)], xd[KW * KT_DD], f[(KW + 1) * NF], g[KW * NF], C[KW * KT_NC], qa[(KT_F / 2 + 3) * KT_DA], lr[64]; static uint8_t vr[64]; static kt_job job[2];
-    kt_init(); if (L < 2 || L > KT_MAX_TOK) return -1;
+    if (!ids || !out || L < 2 || L > KT_MAX_TOK) return -1;
+    for (int i = 0; i < L; i++) if (ids[i] >= ESP_PH_VOCAB_SIZE) return -1;
+    kt_init();
 #ifdef KT_DUMP
     { float t[KT_MAX_TOK]; for (int i = 0; i < L; i++) t[i] = ids[i]; kt_dump("ids", L, t, L); }
 #endif
-    PF(13, encode(ids, L, dur)); int T2 = 0; for (int i = 0; i < L; i++) T2 += dur[i];
+    PF(13, encode(ids, L, dur)); const kt_expression e = expr_checked(expression);
+    int T2 = 0;
+    for (int i = 0; i < L; i++) {
+        if (e.rate != 1.0f && dur[i]) {
+            const int d = f_round((float)dur[i] / e.rate);
+            dur[i] = (uint8_t)(d < 1 ? 1 : d > 255 ? 255 : d);
+        }
+        T2 += dur[i];
+    }
     if (T2 < 8) return -2;
     const int T = 2 * T2, J = T + 1, F2 = KT_F / 2; kt_run ra = {g_hist, {0}, {0}}, rd = {g_hist + KT_HISTA * KT_DA, {0}, {0}};
-    memset(g_hist, 0, sizeof g_hist); memset(g_ola, 0, sizeof g_ola); memset(f, 0, sizeof f); memset(&Q, 0, sizeof Q); Q.rs = seed ? seed : 1u; Q.T = T; Q.n = T * HOP; Q.out = out; Q.user = user;
+    memset(g_hist, 0, sizeof g_hist); memset(g_ola, 0, sizeof g_ola); memset(f, 0, sizeof f); memset(&Q, 0, sizeof Q); Q.rs = seed ? seed : 1u; Q.T = T; Q.n = T * HOP; Q.out = out; Q.user = user; Q.expression = e;
+    Q.expressive = e.breath != 0.0f; Q.bend = e.pitch[0] != 0.0f || e.pitch[1] != 0.0f || e.pitch[2] != 0.0f || e.pitch[3] != 0.0f;
     int tok = 0, r = 0, in2 = 0, a_in = 0, a_out = 0, qn = 0, d_in = 0, d_out = 0, jb = 0, busy = 0; job[0].n = job[1].n = 0; job[0].j = 0;
     while (d_out < J) {
         /* 62.5 fps: up to F2 rows in; every row is its symbol's encoding and the place inside the symbol */
@@ -369,6 +413,10 @@ COLD int kt_ids(const uint8_t *ids, int L, uint32_t seed, kt_sink out, void *use
     (void)busy; return Q.done;
 }
 
+int kt_ids(const uint8_t *ids, int L, uint32_t seed, kt_sink out, void *user) {
+    return kt_ids_ex(ids, L, seed, NULL, out, user);
+}
+
 /* "What time is it?" ends low, like a statement; "Is it late?" ends high. The first kind gets a full stop in place of its question mark (same rule as questions() in train/items.py) */
 static COLD void questions(uint8_t *p, int n) {
     static const char T[] = "1\x1b\x2d\x18\0" "1\x1b\x25\x29\0" "1\x1b\x28\x18\x2b\0" "1\x1b\x09\x28\0" "1\x0e\x19\x32\0" "1\x0e\x09\x2c\0" "2\x1b\x25\x14\0" "3\x1d\x14\x0b\0" "3\x17\x15\x2c\0" "3\x0a\x2d\x18\0";   /* what where which why who how | when | and so but */
@@ -390,7 +438,8 @@ static COLD void questions(uint8_t *p, int n) {
     }
 }
 
-COLD int kt_say(const char *text, uint32_t seed, kt_sink out, void *user) {
+COLD int kt_say_ex(const char *text, uint32_t seed, const kt_expression *expression, kt_sink out, void *user) {
+    if (!text || !out) return -1;
     static uint8_t ids[1024]; int n = esp_g2p_text_to_ids(text, ids, (int)sizeof ids, NULL), a = 1, tot = 0; if (n < 3) return -1;
     n--;                                            /* ids[0] and ids[n] are the edge symbols */
 #if KT_CTX
@@ -403,8 +452,12 @@ COLD int kt_say(const char *text, uint32_t seed, kt_sink out, void *user) {
             for (int i = a + 20; i < e; i++) { if (ids[i] == ESP_PH_DOT || ids[i] == ESP_PH_QUEST || ids[i] == ESP_PH_EXCL) f = i + 1; if (ids[i] >= ESP_PH_COMMA && ids[i] <= ESP_PH_QUEST) c = i + 1; if (ids[i] == ESP_PH_SPACE) s = i + 1; }
             e = f ? f : c ? c : s ? s : e;
         }
-        pc[0] = 0; memcpy(pc + 1, ids + a, (size_t)(e - a)); pc[e - a + 1] = 0; const int r = kt_ids(pc, e - a + 2, seed + (uint32_t)a, out, user); if (r < 0) return tot ? tot : r;
+        pc[0] = 0; memcpy(pc + 1, ids + a, (size_t)(e - a)); pc[e - a + 1] = 0; const int r = kt_ids_ex(pc, e - a + 2, seed + (uint32_t)a, expression, out, user); if (r < 0) return tot ? tot : r;
         tot += r; a = e; while (a < n && ids[a] == ESP_PH_SPACE) a++;
     }
     return tot;
+}
+
+int kt_say(const char *text, uint32_t seed, kt_sink out, void *user) {
+    return kt_say_ex(text, seed, NULL, out, user);
 }

@@ -1,3 +1,4 @@
+# Modified in the KANTTS fork: adds native expression regression target.
 # make say TEXT="..."   build, write kanti.wav and play it
 # make test             speak 50 sentences and check every sample
 # make tables           write engine/kt_tables.h, the weights already unpacked, for an ESP32-S3 without PSRAM
@@ -32,3 +33,9 @@ test-tables: engine/kt_tables.h
 
 clean:
 	rm -f kanti kanti.wav test/got.txt kanti-tables kt_tables engine/kt_tables.h
+
+.PHONY: test-expression
+test-expression:
+	$(CC) $(CFLAGS_KANTI) test/expression.c engine/kt.c engine/g2p.c -o kanti-expression -lm
+	./kanti-expression
+	rm -f kanti-expression
