@@ -231,3 +231,7 @@ seeded audition and actual synth controls for pace, pitch contours, breath and
 spectral colour. Build one offline HTML file from this same C engine and print
 WAV for the existing ZAAGDAW sample slot. The upstream default path still
 passes all 50 sample-exact tests.
+
+The [VoiceBus](voicebus/README.md) gives the same engine a bounded, serialized
+request service, optional by-value expression and cached PCM cues, with an
+[ESP32-S3 playback example](firmware/esp32-s3-voicebus/README.md).
