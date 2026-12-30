@@ -1,3 +1,4 @@
+/* Modified in the KANTTS fork: documented optional expression entry points. */
 #ifndef KT_H
 #define KT_H
 #include <stdint.h>
@@ -11,6 +12,18 @@ typedef void (*kt_sink)(const int16_t *pcm, int n, void *user);          /* up t
 void kt_init(void);                                                        /* optional: unpack the tables at power-up, so that the first sentence does not wait for it */
 int kt_say(const char *text, uint32_t seed, kt_sink out, void *user);      /* returns samples written, < 0 on error */
 int kt_ids(const uint8_t *ids, int n, uint32_t seed, kt_sink out, void *user);
+/* Opt-in expressive controls. NULL selects the bit-exact stock path.
+ * A zero-initialized patch is neutral. Rate is 0.5..2 (0 = 1);
+ * pitch is four semitone points (-12..12), equally spaced within each
+ * synthesized piece. Breath (-1..1) blends harmonic and noise excitation;
+ * colour (-1..1) is a spectral tilt, not a formant transposition.
+ * All synthesis calls share static state: serialize and never re-enter.
+ */
+typedef struct {
+    float rate, pitch[4], breath, colour;
+} kt_expression;
+int kt_say_ex(const char *text, uint32_t seed, const kt_expression *expression, kt_sink out, void *user);
+int kt_ids_ex(const uint8_t *ids, int n, uint32_t seed, const kt_expression *expression, kt_sink out, void *user);
 #ifdef KT_DUAL
 void kt_fork(void (*job)(void *), void *arg);                              /* run job(arg) on the other core */
 void kt_join(void);                                                        /* wait until it has finished */

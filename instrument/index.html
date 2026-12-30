@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KANTTS · Voice Instrument</title>
+<style>
+:root{color-scheme:dark;--bg:#141916;--paper:#202720;--line:#414d40;--ink:#edf1d9;--acid:#d7f668;--muted:#acb59d}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+main{max-width:980px;padding:24px;margin:auto} h1{margin:.2em 0;font-size:clamp(28px,6vw,55px)} header p, small, .hint{color:var(--muted)} .tag{font:12px ui-monospace,monospace;color:var(--acid);letter-spacing:.15em}
+section{padding:16px;margin:14px 0;border:1px solid var(--line);background:var(--paper);border-radius:10px}
+h2{margin:0 0 10px;font-size:17px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+textarea,input,select,button{font:inherit} textarea,input[type=number],select{background:#111712;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:9px}
+textarea{width:100%;resize:vertical;min-height:60px} button,.file{background:#303d2e;color:var(--ink);border:1px solid #5f6c55;border-radius:6px;padding:8px 11px;cursor:pointer}
+button.primary{background:var(--acid);color:#101706;font-weight:700}button:disabled{opacity:.45;cursor:default}.file input{width:0;height:0;opacity:0}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}.knob{display:grid;grid-template-columns:1fr auto;gap:4px;color:var(--muted)}
+input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--acid)} output{color:var(--acid);font:13px ui-monospace,monospace}
+canvas{width:100%;height:96px;background:#111712;border:1px solid var(--line);border-radius:6px;display:block}
+audio{width:min(100%,600px);height:44px;margin-top:8px} pre{white-space:pre-wrap;font-size:11px}
+</style>
+<main>
+<header><div class="tag">KANTTS / OFFLINE SPEECH SYNTHESIS</div><h1>Voice Instrument</h1><p>Shape a spoken phrase, hear the result, then print it as a 24 kHz mono WAV. No network, no account, no external assets.</p></header>
+<section><h2>01 · Phrase</h2>
+<label for="text">English text</label><textarea id="text" maxlength="180">The relay is ready. Open the second gate.</textarea>
+<div class="row"><button id="phonemes">Derive editable phonemes</button><label for="seed">Noise seed</label><input id="seed" type="number" min="0" max="4294967295" step="1" value="27"></div>
+<label for="ids">Phoneme IDs <small>(optional override; empty uses text)</small></label><textarea id="ids" maxlength="1024" placeholder="0 … 0"></textarea>
+<small>IDs range 0–52. Keep the leading and trailing 0. Derived IDs are an editable starting point; text mode also applies its sentence rules.</small>
+<details><summary>Phoneme ID reference</summary><p id="phone-key" class="hint"></p></details>
+</section>
+<section><h2>02 · Expression</h2>
+<div class="row"><label for="preset">Starting point</label><select id="preset"><option value="neutral">Plain</option><option value="relay">Charred relay</option><option value="whisper">Air leak</option><option value="bend">Gate sweep</option></select></div>
+<div id="controls" class="controls"></div><p class="hint">Pitch moves across four evenly spaced points. Breath changes the native noise/harmonic mix; colour tilts the actual spectrum.</p></section>
+<section><h2>03 · Audition &amp; print</h2>
+<div class="row"><button class="primary" id="render">Render phrase</button><button id="cancel" disabled>Cancel</button><button id="wav" disabled>Download WAV</button><button id="save">Save patch</button><label class="file">Open patch<input type="file" id="open" accept=".json,application/json"></label></div>
+<p id="status" role="status">Ready.</p><canvas id="scope" width="880" height="96" aria-label="Rendered speech waveform"></canvas>
+<audio id="player" controls preload="none"></audio></section>
+<details><summary>Engine and attribution</summary><p>Based on Kanti Tiny by Kanti AI. Modified with opt-in expressive synthesis and an offline audition utility. This fork is not the upstream product.</p><pre>%%VOICE_NOTICES%%</pre></details>
+</main>
+<script id="worker-source" type="text/plain">
+const raw=Uint8Array.from(atob("%%VOICE_WASM%%"), c=>c.charCodeAt(0));
+const engine=WebAssembly.instantiate(raw,{wasi_snapshot_preview1:{}}).then(({instance})=>{
+  const e=instance.exports;e._initialize?.();return e;
+});
+onmessage=async({data:m})=>{
+  try {
+    const e=await engine;
+    const u8=new Uint8Array(e.memory.buffer);
+    const encoded=new TextEncoder().encode(m.text+"\0");
+    if(encoded.length>512)throw Error("The phrase exceeds the 511-byte text limit.");
+    u8.set(encoded,e.voice_text());
+    if(m.kind==="ids"){
+      const n=e.voice_tokenize();
+      if(n<3||n>256)throw Error("Unable to derive a short phoneme phrase.");
+      postMessage({kind:m.kind,ids:Array.from(u8.subarray(e.voice_phones(),e.voice_phones()+n))});return;
+    }
+    new Float32Array(e.memory.buffer,e.voice_patch(),7).set(m.patch);
+    if(m.ids.length)u8.set(m.ids,e.voice_phones());
+    const n=e.voice_render(m.ids.length,m.seed);
+    if(n<=0)throw Error(n===-3?"Audio exceeded 24 seconds. Shorten the phrase.":"The engine couldn't speak that phrase. Check the phoneme IDs or text.");
+    const pcm=new Int16Array(e.memory.buffer,e.voice_pcm(),n).slice();
+    postMessage({kind:m.kind,pcm},[pcm.buffer]);
+  } catch(e) {postMessage({error:String(e.message||e)});}
+};
+</script>
+<script>
+"use strict";
+const by=id=>document.getElementById(id),status=by("status"),input=by("text"),ids=by("ids"),seed=by("seed");
+const config=[
+ ["rate","Rate",.5,2,.01,1],["p0","Pitch start",-12,12,.1,0],["p1","Pitch ⅓",-12,12,.1,0],
+ ["p2","Pitch ⅔",-12,12,.1,0],["p3","Pitch end",-12,12,.1,0],["breath","Breath",-1,1,.01,0],["colour","Colour",-1,1,.01,0]
+];
+const presets={neutral:[1,0,0,0,0,0,0],relay:[.86,-5,-2,-4,-7,-.25,-.48],whisper:[1.05,1,-1,2,0,.85,.42],bend:[.92,-7,8,1,-5,-.12,.25]};
+for(const [id,name,min,max,step,value] of config){
+ const label=document.createElement("label");label.className="knob";label.htmlFor=id;
+ const out=document.createElement("output");out.textContent=value;
+ const knob=document.createElement("input");Object.assign(knob,{id,type:"range",min,max,step,value});
+ knob.addEventListener("input",()=>out.textContent=knob.value);label.append(name,out,knob);by("controls").append(label);
+}
+function loadKnobs(values){config.forEach(([id],i)=>{by(id).value=values[i];by(id).dispatchEvent(new Event("input"));});}
+const phonetic=["edge","space","!","quote",",",".",":",";","?","a","b","d","e","f","h","i","j","k","l","m","n","o","p","s","t","u","v","w","z","æ","ð","ŋ","ɐ","ɑ","ɔ","ə","ɚ","ɛ","ɜ","ɡ","ɪ","ɹ","ɾ","ʃ","ʊ","ʌ","ʒ","ʔ","ˈ","ˌ","ː","θ","ᵻ"];
+by("phone-key").textContent=phonetic.map((p,i)=>i+"="+p).join("  ·  ");
+function parsePhones(s){
+ if(!s.trim())return [];
+ const tokens=s.trim().split(/[\s,]+/);
+ if(tokens.length<3||tokens.length>256||tokens.some(x=>!/^\d{1,2}$/.test(x)||+x>52)||+tokens[0]!==0||+tokens.at(-1)!==0)throw Error("Enter 3–256 phoneme IDs from 0–52, beginning and ending in 0.");
+ return tokens.map(Number);
+}
+function snapshot(){
+ const p={schema:1,text:input.value,ids:parsePhones(ids.value),seed:Number(seed.value),patch:config.map(([id])=>Number(by(id).value))};
+ if (!Number.isInteger(p.seed)||p.seed<0||p.seed>4294967295)throw Error("Seed must be a whole number from 0 to 4294967295.");
+ return p;
+}
+function loadProject(o){
+ if(o?.schema!==1||typeof o.text!=="string"||o.text.length>180||!Array.isArray(o.ids)||!Array.isArray(o.patch)||o.patch.length!==7||
+ !Number.isInteger(o.seed)||o.seed<0||o.seed>4294967295||!o.patch.every((v,i)=>typeof v==="number"&&Number.isFinite(v)&&v>=config[i][2]&&v<=config[i][3]))throw Error("Not a valid KANTTS patch.");
+ const tokens=parsePhones(o.ids.join(" "));
+ input.value=o.text;ids.value=tokens.join(" ");seed.value=o.seed;loadKnobs(o.patch);
+}
+function wave(pcm){
+ const b=new ArrayBuffer(44+pcm.length*2),v=new DataView(b);
+ const ascii=(p,s)=>{for(let i=0;i<s.length;i++)v.setUint8(p+i,s.charCodeAt(i));};
+ ascii(0,"RIFF");v.setUint32(4,b.byteLength-8,true);ascii(8,"WAVEfmt ");v.setUint32(16,16,true);
+ v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,24000,true);v.setUint32(28,48000,true);
+ v.setUint16(32,2,true);v.setUint16(34,16,true);ascii(36,"data");v.setUint32(40,pcm.length*2,true);
+ for(let i=0;i<pcm.length;i++)v.setInt16(44+2*i,pcm[i],true);
+ return new Blob([b],{type:"audio/wav"});
+}
+function draw(pcm){
+ const c=by("scope"),g=c.getContext("2d"),w=c.width,h=c.height;g.clearRect(0,0,w,h);
+ g.strokeStyle="#d7f668";g.beginPath();
+ for(let x=0;x<w;x++){let lo=0,hi=0;for(let i=Math.floor(x*pcm.length/w);i<Math.floor((x+1)*pcm.length/w);i++){lo=Math.min(lo,pcm[i]);hi=Math.max(hi,pcm[i]);}
+  g.moveTo(x,h/2-hi*h/65536);g.lineTo(x,h/2-lo*h/65536);}
+ g.stroke();
+}
+function download(blob,name){
+ const objectURL=URL.createObjectURL(blob),a=document.createElement("a");a.href=objectURL;a.download=name;a.click();
+ setTimeout(()=>URL.revokeObjectURL(objectURL),2000);
+}
+let worker, lastWav, audioUrl;
+function busy(b){by("render").disabled=b;by("phonemes").disabled=b;by("cancel").disabled=!b;}
+function start(kind){
+ try{
+   const p=snapshot();
+   if(kind==="ids"? !p.text.trim() : !p.text.trim()&&!p.ids.length)throw Error("Enter text or phonemes first.");
+   if(!worker){
+      const url=URL.createObjectURL(new Blob([by("worker-source").textContent],{type:"application/javascript"}));
+      worker=new Worker(url);URL.revokeObjectURL(url);
+      worker.onerror=()=>{status.textContent="Worker failed to start.";worker.terminate();worker=undefined;busy(false);};
+      worker.onmessage=({data:r})=>{
+        busy(false);
+        if(r.error){status.textContent=r.error;return;}
+        if(r.kind==="ids"){ids.value=r.ids.join(" ");status.textContent=r.ids.length+" editable phoneme IDs.";return;}
+        lastWav=wave(r.pcm);draw(r.pcm);by("player").pause();
+        if(audioUrl)URL.revokeObjectURL(audioUrl);
+        audioUrl=URL.createObjectURL(lastWav);by("player").src=audioUrl;by("wav").disabled=false;
+        status.textContent=(r.pcm.length/24000).toFixed(2)+" s · "+r.pcm.length+" samples · ready to play or print.";
+      };
+   }
+   busy(true);status.textContent=kind==="ids"?"Deriving phonemes…":"Rendering…";worker.postMessage({...p,kind});
+ }catch(e){status.textContent=e.message;}
+}
+by("preset").onchange=e=>loadKnobs(presets[e.target.value]);
+by("render").onclick=()=>start("render");by("phonemes").onclick=()=>start("ids");
+by("cancel").onclick=()=>{worker?.terminate();worker=undefined;busy(false);status.textContent="Cancelled.";};
+by("wav").onclick=()=>{if(lastWav)download(lastWav,"kantts-phrase.wav");};
+by("save").onclick=()=>{try{download(new Blob([JSON.stringify(snapshot(),null,2)+"\n"],{type:"application/json"}),"kantts-patch.json");}catch(e){status.textContent=e.message;}};
+by("open").onchange=async e=>{try{const f=e.target.files[0];if(!f)return;if(f.size>8192)throw Error("Patch file is too large.");loadProject(JSON.parse(await f.text()));status.textContent="Patch loaded. Render to hear it.";}catch(e){status.textContent=e.message;}finally{e.target.value="";}};
+</script></html>
