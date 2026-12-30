@@ -16,7 +16,7 @@
 #include "kt.h"
 #include "voicebus.h"
 
-typedef enum { SUBMIT, INTERRUPT, CANCEL, STATUS } command_type;
+typedef enum { VB_CMD_SUBMIT, VB_CMD_INTERRUPT, VB_CMD_CANCEL, VB_CMD_STATUS } command_type;
 typedef struct { command_type type; vb_request req; } command;
 typedef struct {
     voicebus bus;
@@ -53,17 +53,17 @@ static void pump(void *ptr) {
     command c;
     /* Bound work per hop even if commands arrive faster than synthesis. */
     for (unsigned i = 0; i < 4 && xQueueReceive(s->commands, &c, 0) == pdTRUE; ++i) {
-        if (c.type == STATUS) {
+        if (c.type == VB_CMD_STATUS) {
             printf("status active=%" PRIu32 " pending=%u i2s=%s int_free=%zu int_low=%zu psram_free=%zu\n",
                    s->bus.active_id, (unsigned)s->bus.count, s->tx ? "on" : "off",
                    heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                    heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                    heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         } else {
-            const vb_result r = c.type == CANCEL
+            const vb_result r = c.type == VB_CMD_CANCEL
                 ? vb_cancel(&s->bus, c.req.id)
-                : vb_submit(&s->bus, &c.req, c.type == INTERRUPT);
-            printf("%s id=%" PRIu32 " result=%d\n", c.type == CANCEL ? "cancel" : "submit",
+                : vb_submit(&s->bus, &c.req, c.type == VB_CMD_INTERRUPT);
+            printf("%s id=%" PRIu32 " result=%d\n", c.type == VB_CMD_CANCEL ? "cancel" : "submit",
                    c.req.id, (int)r);
         }
     }
@@ -173,14 +173,14 @@ static bool number(char **p, uint32_t max, uint32_t *v) {
 static bool parse(char *line, command *c) {
     memset(c, 0, sizeof *c);
     c->req.seed = 0x5eed1234u;
-    if (!strcmp(line, "status")) { c->type = STATUS; return true; }
+    if (!strcmp(line, "status")) { c->type = VB_CMD_STATUS; return true; }
     char *args = strchr(line, ' ');
     if (!args) return false;
     *args++ = '\0';
     if (!number(&args, UINT32_MAX, &c->req.id) || !c->req.id) return false;
     if (!strcmp(line, "cancel")) {
         while (*args == ' ' || *args == '\t') ++args;
-        c->type = CANCEL; return !*args;
+        c->type = VB_CMD_CANCEL; return !*args;
     }
     uint32_t priority;
     if (!number(&args, UINT8_MAX, &priority)) return false;
@@ -189,7 +189,7 @@ static bool parse(char *line, command *c) {
     if (!strcmp(line, "say") || !strcmp(line, "alert")) {
         size_t n = strlen(args);
         if (!n || n > VB_TEXT_MAX) return false;
-        c->type = !strcmp(line, "alert") ? INTERRUPT : SUBMIT;
+        c->type = !strcmp(line, "alert") ? VB_CMD_INTERRUPT : VB_CMD_SUBMIT;
         c->req.kind = VB_TEXT;
         c->req.len = (uint16_t)n;
         memcpy(c->req.input.text, args, n + 1);
